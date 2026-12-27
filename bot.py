@@ -1,8 +1,25 @@
 import os
 import glob
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 import telebot
 import yt_dlp
 
+# Dummy web server so Render's free Web Service stays happy
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive")
+
+def start_web_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    server.serve_forever()
+
+threading.Thread(target=start_web_server, daemon=True).start()
+
+# Telegram Bot Logic
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 bot = telebot.TeleBot(BOT_TOKEN)
 
