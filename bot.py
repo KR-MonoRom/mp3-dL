@@ -1,11 +1,12 @@
 import os
 import glob
 import threading
+from urllib.parse import urlparse, parse_qs
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import telebot
 import yt_dlp
 
-# Dummy web server so Render's free Web Service stays happy
+# Dummy web server for Render
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -19,9 +20,17 @@ def start_web_server():
 
 threading.Thread(target=start_web_server, daemon=True).start()
 
-# Telegram Bot Logic
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 bot = telebot.TeleBot(BOT_TOKEN)
+
+def clean_url(url):
+    # Strip radio/playlist parameters from YouTube links
+    parsed = urlparse(url)
+    if "youtube.com" in parsed.netloc and parsed.path == "/watch":
+        video_id = parse_qs(parsed.query).get("v")
+        if video_id:
+            return f"https://www.youtube.com/watch?v={video_id[0]}"
+    return url
 
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
@@ -29,11 +38,12 @@ def send_welcome(message):
 
 @bot.message_handler(func=lambda message: True)
 def handle_url(message):
-    url = message.text.strip()
-    if not ("youtube.com" in url or "youtu.be" in url or "tiktok.com" in url):
+    raw_url = message.text.strip()
+    if not ("youtube.com" in raw_url or "youtu.be" in raw_url or "tiktok.com" in raw_url):
         bot.reply_to(message, "Please send a valid YouTube or TikTok link.")
         return
 
+    url = clean_url(raw_url)
     status_msg = bot.reply_to(message, "Downloading and converting to MP3...")
     output_template = f"audio_{message.chat.id}_%(id)s.%(ext)s"
 
@@ -41,12 +51,23 @@ def handle_url(message):
         'format': 'bestaudio/best',
         'outtmpl': output_template,
         'noplaylist': True,
+        'extractor_args': {
+            'youtube': {
+                'player_client': ['android', 'ios', 'web'],
+            }
+        },
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
             'preferredquality': '192',
         }],
     }
+
+    # Automatically use cookies.txt if you add it to Render Secret Files
+    if os.path.exists("/etc/secrets/cookies.txt"):
+        ydl_opts['cookiefile'] = "/etc/secrets/cookies.txt"
+    elif os.path.exists("cookies.txt"):
+        ydl_opts['cookiefile'] = "cookies.txt"
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -63,7 +84,7 @@ def handle_url(message):
             bot.edit_message_text("Failed to convert audio.", message.chat.id, status_msg.message_id)
 
     except Exception as e:
-        bot.edit_message_text(f"Error: {str(e)[:100]}", message.chat.id, status_msg.message_id)
+        bot.edit_message_text(f"Error: {str(e)[:200]}", message.chat.id, status_msg.message_id)
         for f in glob.glob(f"audio_{message.chat.id}_*"):
             os.remove(f)
 
